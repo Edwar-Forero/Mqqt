@@ -1,0 +1,11 @@
+# Llaves privadas SSH
+*.pem
+*.key
+
+# Variables de entorno con credenciales
+.env
+mqtt-project/.env
+
+# Certificados generados
+emqx-certs/
+mqtt-project/emqx-certs/

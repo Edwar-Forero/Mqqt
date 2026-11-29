@@ -1,0 +1,77 @@
+services:
+  certbot:
+    image: certbot/certbot
+    container_name: certbot_tls
+    volumes:
+      - ./certs:/etc/letsencrypt
+      - ./emqx-certs:/certs
+    ports:
+      - "80:80"
+    entrypoint: >
+      sh -c "
+        DOMAIN=$DOMAIN
+        EMAIL=$EMAIL
+        if [ -f /etc/letsencrypt/live/$DOMAIN/fullchain.pem ]; then
+          echo '✅ Certificado ya existe. No se emitirá uno nuevo.';
+        elif [ -f /etc/letsencrypt/renewal/$DOMAIN.conf ]; then
+          echo '⚠️  Certificado ya fue solicitado recientemente. Esperando renovación automática.';
+        else
+          certbot certonly --standalone --agree-tos --no-eff-email --non-interactive --preferred-challenges http --domains $DOMAIN --email $EMAIL \
+            --deploy-hook 'chmod -R 644 /etc/letsencrypt/live /etc/letsencrypt/archive && chown -R 1883:1883 /etc/letsencrypt';
+        fi
+        echo '📄 Copiando .pem a /certs (resolviendo symlinks)';
+        mkdir -p /certs;
+        cp -L /etc/letsencrypt/live/$DOMAIN/fullchain.pem /certs/fullchain.pem;
+        cp -L /etc/letsencrypt/live/$DOMAIN/privkey.pem   /certs/privkey.pem;
+        chown root:1000 /certs/fullchain.pem /certs/privkey.pem;
+        chmod 644 /certs/fullchain.pem;
+        chmod 640 /certs/privkey.pem;
+        echo '✅ Certs listos en ./emqx-certs del host';"
+    environment:
+      - DOMAIN=${DOMAIN}
+      - EMAIL=${EMAIL}
+    networks:
+      - mqtt_net
+
+  emqx:
+    image: emqx/emqx:5.6
+    container_name: emqx_tls
+    depends_on:
+      - certbot
+    restart: unless-stopped
+    environment:
+      # Credenciales del Dashboard
+      EMQX_DASHBOARD__DEFAULT_USERNAME: "${EMQX_ADMIN_USER}"
+      EMQX_DASHBOARD__DEFAULT_PASSWORD: "${EMQX_ADMIN_PASS}"
+      EMQX_NODE__COOKIE: "${EMQX_COOKIE}"
+
+      # Listener TLS en 8883
+      EMQX_LISTENERS__SSL__DEFAULT__ENABLE: "true"
+      EMQX_LISTENERS__SSL__DEFAULT__BIND: "0.0.0.0:8883"
+
+      # Certificados Let's Encrypt
+      EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__CERTFILE: "/certs/fullchain.pem"
+      EMQX_LISTENERS__SSL__DEFAULT__SSL_OPTIONS__KEYFILE:  "/certs/privkey.pem"
+
+      # ACL: usar el archivo montado
+      EMQX_AUTHORIZATION__SOURCES: >
+        [{type: file, enable: true, path: "/opt/emqx/etc/acl.conf"}]
+
+    volumes:
+      - ./emqx-certs:/certs:ro
+      - ./acl.conf:/opt/emqx/etc/acl.conf:ro
+      - emqx_data:/opt/emqx/data
+      - emqx_log:/opt/emqx/log
+    ports:
+      - "8883:8883"     # MQTT sobre TLS
+      - "18083:18083"   # Dashboard
+    networks:
+      - mqtt_net
+
+networks:
+  mqtt_net:
+    driver: bridge
+
+volumes:
+  emqx_data:
+  emqx_log:
